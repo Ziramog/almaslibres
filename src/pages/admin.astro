@@ -1,6 +1,7 @@
 ---
 import '@/styles/global.css';
 import '@/styles/admin.css';
+import { normalizeSupabaseUrl } from '@/lib/supabase';
 
 const procEnv = (globalThis as any).process?.env || {};
 const adminPin =
@@ -12,12 +13,13 @@ const adminPin =
 const currentYear = new Date().getFullYear();
 const currentMonth = new Date().getMonth() + 1; // 1-12
 
-const supabaseUrl =
+const supabaseUrl = normalizeSupabaseUrl(
   import.meta.env.PUBLIC_SUPABASE_URL ||
   (import.meta.env as any).SUPABASE_URL ||
   procEnv.PUBLIC_SUPABASE_URL ||
   procEnv.SUPABASE_URL ||
-  '';
+  ''
+);
 
 const supabaseAnonKey =
   import.meta.env.PUBLIC_SUPABASE_ANON_KEY ||
@@ -600,7 +602,7 @@ const supabaseAnonKey =
     <!-- Script de lógica de la aplicación -->
     <script>
       import { createClient } from '@supabase/supabase-js';
-      import { supabase as defaultSupabase } from '@/lib/supabase';
+      import { supabase as defaultSupabase, normalizeSupabaseUrl } from '@/lib/supabase';
       import type { Sponsor, MonthlyReportRecord, HorseRecord, ManadaRecord } from '@/lib/types';
       import { MONTH_NAMES } from '@/lib/types';
 
@@ -614,12 +616,18 @@ const supabaseAnonKey =
       const stripQuotes = (v: string) => (v || '').trim().replace(/^["']|["']$/g, '').trim();
 
       // Credenciales: Almacenadas en LocalStorage (override manual), Servidor (data-attributes) o default
-      let localSupabaseUrl = stripQuotes(localStorage.getItem('almas_supabase_url') || '');
+      const rawLocalSupabaseUrl = localStorage.getItem('almas_supabase_url') || '';
+      let localSupabaseUrl = normalizeSupabaseUrl(rawLocalSupabaseUrl);
+      if (localSupabaseUrl && localSupabaseUrl !== rawLocalSupabaseUrl) {
+        localStorage.setItem('almas_supabase_url', localSupabaseUrl);
+      }
       let localSupabaseKey = stripQuotes(localStorage.getItem('almas_supabase_anon_key') || '');
-      const serverUrl = stripQuotes(bodyEl.dataset.supabaseUrl || '');
+      const serverUrl = normalizeSupabaseUrl(bodyEl.dataset.supabaseUrl || '');
       const serverKey = stripQuotes(bodyEl.dataset.supabaseKey || '');
 
-      let activeSupabaseUrl = localSupabaseUrl || serverUrl || (defaultSupabase ? (defaultSupabase as any).supabaseUrl : '');
+      let activeSupabaseUrl = normalizeSupabaseUrl(
+        localSupabaseUrl || serverUrl || (defaultSupabase ? (defaultSupabase as any).supabaseUrl : '')
+      );
       let activeSupabaseKey = localSupabaseKey || serverKey || (defaultSupabase ? (defaultSupabase as any).supabaseKey : '');
 
       const isValidSupabaseCredentials = (url: string, key: string) =>
@@ -670,6 +678,9 @@ const supabaseAnonKey =
         const msg = String(err.message || err.details || err || 'Error desconocido');
         const lower = msg.toLowerCase();
 
+        if (code === 'PGRST125' || lower.includes('invalid path specified in request url')) {
+          return `La URL de Supabase tiene una ruta inválida (verificá que NO incluya /rest/v1, debe ser https://tu-proyecto.supabase.co)`;
+        }
         if (code === '42P01' || (lower.includes('could not find the table') && lower.includes('schema cache'))) {
           return `Tabla no encontrada en Supabase. Ejecutá supabase/schema.sql en el SQL Editor (${msg})`;
         }
@@ -1569,11 +1580,16 @@ const supabaseAnonKey =
           if (!horse) continue;
 
           try {
-            const { data: existingList } = await supabase
+            const { data: existingList, error: existingErr } = await supabase
               .from('caballos')
               .select('id, nombre')
               .ilike('nombre', horse.nombre.trim())
               .limit(1);
+
+            if (existingErr) {
+              console.warn('[AlmasLibres] Error consultando caballo remoto:', existingErr.message);
+              break;
+            }
 
             let remoteId: string | null = existingList && existingList[0]?.id ? existingList[0].id : null;
 
@@ -3445,7 +3461,9 @@ const supabaseAnonKey =
           diagDbUrl.textContent = activeSupabaseUrl || (isLiveDb ? 'Conectado a Supabase' : 'No configurado');
         }
 
-        if (inputDiagSupabaseUrl) inputDiagSupabaseUrl.value = localStorage.getItem('almas_supabase_url') || serverUrl || '';
+        if (inputDiagSupabaseUrl) {
+          inputDiagSupabaseUrl.value = normalizeSupabaseUrl(localStorage.getItem('almas_supabase_url')) || serverUrl || '';
+        }
         if (inputDiagSupabaseKey) inputDiagSupabaseKey.value = localStorage.getItem('almas_supabase_anon_key') || serverKey || '';
 
         let localHorsesCount = 0;
@@ -3471,7 +3489,7 @@ const supabaseAnonKey =
         diagTestResult.style.color = 'var(--text)';
         diagTestResult.textContent = 'Probando conexión con Supabase...';
 
-        const url = stripQuotes(targetUrl || activeSupabaseUrl);
+        const url = normalizeSupabaseUrl(targetUrl || activeSupabaseUrl);
         const key = stripQuotes(targetKey || activeSupabaseKey);
 
         if (!isValidSupabaseCredentials(url, key)) {
@@ -3503,14 +3521,15 @@ const supabaseAnonKey =
 
       async function saveSupabaseConfig() {
         if (!inputDiagSupabaseUrl || !inputDiagSupabaseKey) return;
-        const newUrl = stripQuotes(inputDiagSupabaseUrl.value);
+        const newUrl = normalizeSupabaseUrl(inputDiagSupabaseUrl.value);
         const newKey = stripQuotes(inputDiagSupabaseKey.value);
 
         if (!isValidSupabaseCredentials(newUrl, newKey)) {
-          alert('Por favor ingresá una URL válida (https://...) y la clave anon pública de Supabase.');
+          alert('Por favor ingresá una URL válida (https://tu-proyecto.supabase.co) y la clave anon pública de Supabase.');
           return;
         }
 
+        inputDiagSupabaseUrl.value = newUrl;
         localStorage.setItem('almas_supabase_url', newUrl);
         localStorage.setItem('almas_supabase_anon_key', newKey);
         activeSupabaseUrl = newUrl;
@@ -3530,7 +3549,9 @@ const supabaseAnonKey =
       async function clearSupabaseConfigOverride() {
         localStorage.removeItem('almas_supabase_url');
         localStorage.removeItem('almas_supabase_anon_key');
-        activeSupabaseUrl = serverUrl || (defaultSupabase ? (defaultSupabase as any).supabaseUrl : '');
+        activeSupabaseUrl = normalizeSupabaseUrl(
+          serverUrl || (defaultSupabase ? (defaultSupabase as any).supabaseUrl : '')
+        );
         activeSupabaseKey = serverKey || (defaultSupabase ? (defaultSupabase as any).supabaseKey : '');
         isSupabaseConfigured = isValidSupabaseCredentials(activeSupabaseUrl, activeSupabaseKey);
         supabase = isSupabaseConfigured ? createClient(activeSupabaseUrl, activeSupabaseKey) : defaultSupabase;

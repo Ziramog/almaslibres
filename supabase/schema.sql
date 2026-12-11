@@ -45,6 +45,16 @@ create table if not exists public.padrinos (
   created_at timestamptz not null default now()
 );
 
+-- Asegurar columnas si la tabla padrinos ya existía
+alter table public.padrinos add column if not exists caballo_nombre text not null default 'Caballo';
+alter table public.padrinos add column if not exists fecha_inicio date not null default current_date;
+alter table public.padrinos add column if not exists telefono text;
+alter table public.padrinos add column if not exists email text;
+alter table public.padrinos add column if not exists monto numeric;
+alter table public.padrinos add column if not exists moneda text default 'ARS';
+alter table public.padrinos add column if not exists estado text not null default 'activo';
+alter table public.padrinos add column if not exists notas text;
+
 -- 4. Tabla de Reportes Mensuales Enviados (Ene - Dic)
 create table if not exists public.reportes_mensuales (
   id uuid primary key default gen_random_uuid(),

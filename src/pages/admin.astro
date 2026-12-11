@@ -365,7 +365,7 @@ const supabaseAnonKey =
 
             <div class="form-group">
               <label for="formMonto">Aporte Mensual ($)</label>
-              <input type="number" id="formMonto" class="form-input" placeholder="Ej: 15000" min="0" step="500" />
+              <input type="number" id="formMonto" class="form-input" placeholder="Ej: 15000" min="0" step="any" />
             </div>
 
             <div class="form-group">
@@ -541,7 +541,10 @@ const supabaseAnonKey =
                   <label style="font-size: 0.78rem; font-weight: 600; display: block; margin-bottom: 0.25rem;">Clave pública anon:</label>
                   <input type="text" id="inputDiagSupabaseKey" class="form-input" style="font-size: 0.82rem; padding: 0.4rem 0.6rem;" placeholder="eyJhbGciOi..." />
                 </div>
-                <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.25rem;">
+                <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.25rem; flex-wrap: wrap;">
+                  <button type="button" id="btnClearSupabaseCreds" class="btn-secondary" style="font-size: 0.8rem; padding: 0.4rem 0.75rem;">
+                    Usar credenciales del servidor
+                  </button>
                   <button type="button" id="btnSaveSupabaseCreds" class="btn-primary" style="font-size: 0.8rem; padding: 0.4rem 0.85rem;">
                     Guardar y Conectar
                   </button>
@@ -608,21 +611,27 @@ const supabaseAnonKey =
         currentMonth: Number(bodyEl.dataset.currentMonth) || new Date().getMonth() + 1,
       };
 
+      const stripQuotes = (v: string) => (v || '').trim().replace(/^["']|["']$/g, '').trim();
+
       // Credenciales: Almacenadas en LocalStorage (override manual), Servidor (data-attributes) o default
-      let localSupabaseUrl = (localStorage.getItem('almas_supabase_url') || '').trim();
-      let localSupabaseKey = (localStorage.getItem('almas_supabase_anon_key') || '').trim();
-      const serverUrl = (bodyEl.dataset.supabaseUrl || '').trim();
-      const serverKey = (bodyEl.dataset.supabaseKey || '').trim();
+      let localSupabaseUrl = stripQuotes(localStorage.getItem('almas_supabase_url') || '');
+      let localSupabaseKey = stripQuotes(localStorage.getItem('almas_supabase_anon_key') || '');
+      const serverUrl = stripQuotes(bodyEl.dataset.supabaseUrl || '');
+      const serverKey = stripQuotes(bodyEl.dataset.supabaseKey || '');
 
       let activeSupabaseUrl = localSupabaseUrl || serverUrl || (defaultSupabase ? (defaultSupabase as any).supabaseUrl : '');
       let activeSupabaseKey = localSupabaseKey || serverKey || (defaultSupabase ? (defaultSupabase as any).supabaseKey : '');
 
-      let isSupabaseConfigured = Boolean(
-        activeSupabaseUrl &&
-        activeSupabaseKey &&
-        activeSupabaseUrl.startsWith('https://') &&
-        !activeSupabaseUrl.includes('tu-proyecto')
-      );
+      const isValidSupabaseCredentials = (url: string, key: string) =>
+        Boolean(
+          url &&
+          key &&
+          (url.startsWith('https://') || url.startsWith('http://localhost')) &&
+          !url.includes('tu-proyecto') &&
+          !key.includes('tu-anon-public-key')
+        );
+
+      let isSupabaseConfigured = isValidSupabaseCredentials(activeSupabaseUrl, activeSupabaseKey);
 
       let supabase = isSupabaseConfigured
         ? createClient(activeSupabaseUrl, activeSupabaseKey)
@@ -630,12 +639,130 @@ const supabaseAnonKey =
 
       let isLiveDb = Boolean(supabase && isSupabaseConfigured);
 
+      const isValidUuid = (val: unknown): val is string =>
+        typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+
+      function getTodayLocalDate(): string {
+        const d = new Date();
+        const year = d.getFullYear();
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+      }
+
+      function normalizeSponsorStatus(val: unknown): 'activo' | 'pausado' | 'baja' {
+        const clean = String(val || '').toLowerCase().trim();
+        if (clean === 'pausado') return 'pausado';
+        if (clean === 'baja') return 'baja';
+        return 'activo';
+      }
+
+      function normalizeHorseStatus(val: unknown): 'disponible' | 'pausado' | 'oculto' {
+        const clean = String(val || '').toLowerCase().trim();
+        if (clean === 'pausado') return 'pausado';
+        if (clean === 'oculto') return 'oculto';
+        return 'disponible';
+      }
+
+      function formatSupabaseError(err: any): string {
+        if (!err) return 'Error desconocido en Supabase';
+        const code = String(err.code || '');
+        const msg = String(err.message || err.details || err || 'Error desconocido');
+        const lower = msg.toLowerCase();
+
+        if (code === '42P01' || (lower.includes('could not find the table') && lower.includes('schema cache'))) {
+          return `Tabla no encontrada en Supabase. Ejecutá supabase/schema.sql en el SQL Editor (${msg})`;
+        }
+        if (code === '42501' || lower.includes('row-level security') || lower.includes('permission denied')) {
+          return `Permiso denegado por RLS en Supabase (${code || '42501'}). Ejecutá las políticas de supabase/schema.sql`;
+        }
+        if (code === 'PGRST204' || (lower.includes('could not find the') && lower.includes('column'))) {
+          return `Falta una columna en Supabase (${msg}). Ejecutá supabase/schema.sql para actualizar la tabla`;
+        }
+        if (code === '22P02' || lower.includes('invalid input syntax for type uuid')) {
+          return `Formato de UUID o dato inválido en Supabase (${msg})`;
+        }
+        if (code === '23503' || lower.includes('foreign key constraint')) {
+          return `Referencia inválida en Supabase (${msg})`;
+        }
+        if (code === '23502' || lower.includes('not-null constraint')) {
+          return `Falta un campo obligatorio en Supabase (${msg})`;
+        }
+        if (lower.includes('invalid api key') || lower.includes('jwt') || String(err.status || '') === '401') {
+          return `Credenciales inválidas en Supabase. Revisá URL y Clave anon en 💾 Respaldo`;
+        }
+        if (lower.includes('failed to fetch') || lower.includes('network')) {
+          return `No se pudo conectar con Supabase (error de red)`;
+        }
+        return code ? `${msg} (${code})` : msg;
+      }
+
+      function findHorseMatch(horseIdOrSlug?: string, horseName?: string): HorseRecord | undefined {
+        const cleanName = (horseName || '').toLowerCase().trim();
+        return horsesList.find(
+          (h) =>
+            (horseIdOrSlug && (h.id === horseIdOrSlug || h.slug === horseIdOrSlug)) ||
+            (cleanName && h.nombre.toLowerCase().trim() === cleanName)
+        );
+      }
+
+      function buildHorseDbPayload(h: Partial<HorseRecord>) {
+        let safeManadaId: string | null = isValidUuid(h.manada_id) && manadasList.some((m) => m.id === h.manada_id)
+          ? h.manada_id
+          : null;
+        if (!safeManadaId && h.manada_nombre) {
+          const mMatch = manadasList.find(
+            (m) => m.nombre.toLowerCase().trim() === h.manada_nombre!.toLowerCase().trim() && isValidUuid(m.id)
+          );
+          if (mMatch) safeManadaId = mMatch.id;
+        }
+        const safeName = (h.nombre || 'Caballo').trim();
+        const safeSlug =
+          (h.slug || safeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')).replace(/^-+|-+$/g, '') ||
+          `caballo-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+        return {
+          nombre: safeName,
+          slug: safeSlug,
+          foto: h.foto || '/placeholders/horse-01.svg',
+          descripcion: (h.descripcion || '').trim() || null,
+          estado: normalizeHorseStatus(h.estado),
+          destacado: Boolean(h.destacado),
+          manada_id: safeManadaId,
+          manada_nombre: (h.manada_nombre || '').trim() || null,
+        };
+      }
+
+      function buildSponsorDbPayload(sp: Partial<Sponsor>) {
+        const parsedMonto =
+          sp.monto !== undefined && sp.monto !== null && sp.monto !== ('' as any)
+            ? Number(String(sp.monto).replace(',', '.'))
+            : null;
+        const safeMonto = parsedMonto !== null && Number.isFinite(parsedMonto) ? parsedMonto : null;
+        const safeMoneda = String(sp.moneda || 'ARS').toUpperCase().trim() === 'USD' ? 'USD' : 'ARS';
+
+        return {
+          nombre: (sp.nombre || 'Padrino').trim(),
+          caballo_id: (sp.caballo_id || 'general').trim() || 'general',
+          caballo_nombre: (sp.caballo_nombre || 'Caballo').trim() || 'Caballo',
+          fecha_inicio: (sp.fecha_inicio || '').trim() || getTodayLocalDate(),
+          telefono: (sp.telefono || '').trim() || null,
+          email: (sp.email || '').trim() || null,
+          monto: safeMonto,
+          moneda: safeMoneda,
+          estado: normalizeSponsorStatus(sp.estado),
+          notas: (sp.notas || '').trim() || null,
+        };
+      }
+
       // Estado de la aplicación
       let activeYear = config.currentYear;
       let sponsors: Sponsor[] = [];
       let horsesList: HorseRecord[] = [];
       let manadasList: ManadaRecord[] = [];
       let reports: MonthlyReportRecord[] = [];
+      let remoteHorsesCount = 0;
+      let remoteSponsorsCount = 0;
 
       // Modal de respaldo y diagnóstico
       const backupModal = document.getElementById('backupModal')!;
@@ -693,6 +820,7 @@ const supabaseAnonKey =
       const modalTitle = document.getElementById('modalTitle')!;
       const btnModalClose = document.getElementById('btnModalClose')!;
       const btnModalCancel = document.getElementById('btnModalCancel')!;
+      const btnModalSave = document.getElementById('btnModalSave') as HTMLButtonElement;
       const btnOpenAddModal = document.getElementById('btnOpenAddModal')!;
 
       // Horse Picker DOM
@@ -738,6 +866,8 @@ const supabaseAnonKey =
       const inputDiagSupabaseUrl = document.getElementById('inputDiagSupabaseUrl') as HTMLInputElement;
       const inputDiagSupabaseKey = document.getElementById('inputDiagSupabaseKey') as HTMLInputElement;
       const btnSaveSupabaseCreds = document.getElementById('btnSaveSupabaseCreds');
+      const btnClearSupabaseCreds = document.getElementById('btnClearSupabaseCreds');
+      let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
       // Inicialización de autenticación por PIN
       function initAuth() {
@@ -998,42 +1128,69 @@ const supabaseAnonKey =
         const id = (document.getElementById('formManadaId') as HTMLInputElement).value;
         const nombre = (document.getElementById('formManadaNombre') as HTMLInputElement).value.trim();
         const color = (document.getElementById('formManadaColor') as HTMLInputElement).value;
-        const descripcion = (document.getElementById('formManadaDescripcion') as HTMLTextAreaElement).value.trim() || undefined;
+        const descripcion = (document.getElementById('formManadaDescripcion') as HTMLTextAreaElement).value.trim() || null;
 
-        const payload: Partial<ManadaRecord> = { nombre, color, descripcion };
+        const payload = { nombre, color, descripcion };
+        let syncWarning = '';
 
         if (id) {
           // Edición
+          const idx = manadasList.findIndex((m) => m.id === id);
           if (isLiveDb && supabase) {
-            const { error } = await supabase.from('manadas').update(payload).eq('id', id);
-            if (error) {
-              console.error(error);
-              showToast('Error al actualizar manada en Supabase', true);
-              return;
+            try {
+              if (isValidUuid(id)) {
+                const { error } = await supabase.from('manadas').update(payload as any).eq('id', id);
+                if (error) syncWarning = formatSupabaseError(error);
+              } else {
+                const { data, error } = await supabase.from('manadas').insert([payload as any]).select().single();
+                if (error) {
+                  syncWarning = formatSupabaseError(error);
+                } else if (data && idx !== -1) {
+                  manadasList[idx] = data;
+                }
+              }
+            } catch (err) {
+              syncWarning = formatSupabaseError(err);
             }
           }
-          const idx = manadasList.findIndex((m) => m.id === id);
-          if (idx !== -1) manadasList[idx] = { ...manadasList[idx], ...payload };
-          showToast('Manada actualizada');
+          if (idx !== -1 && isValidUuid(manadasList[idx].id) === isValidUuid(id)) {
+            manadasList[idx] = { ...manadasList[idx], ...payload, descripcion: descripcion || undefined };
+          }
+          showToast(
+            syncWarning ? `Manada guardada localmente (Supabase: ${syncWarning})` : 'Manada actualizada',
+            Boolean(syncWarning)
+          );
         } else {
           // Alta
-          const newId = isLiveDb ? undefined : `local-manada-${Date.now()}`;
+          let savedRecord: ManadaRecord | null = null;
           if (isLiveDb && supabase) {
-            const { data, error } = await supabase.from('manadas').insert([payload]).select().single();
-            if (error) {
-              console.error(error);
-              showToast('Error al guardar manada en Supabase', true);
-              return;
+            try {
+              const { data, error } = await supabase.from('manadas').insert([payload as any]).select().single();
+              if (error) {
+                syncWarning = formatSupabaseError(error);
+              } else if (data) {
+                savedRecord = data;
+              }
+            } catch (err) {
+              syncWarning = formatSupabaseError(err);
             }
-            if (data) manadasList.push(data);
-          } else {
-            const newManada = { ...payload, id: newId!, created_at: new Date().toISOString() } as ManadaRecord;
-            manadasList.push(newManada);
           }
-          showToast('Nueva manada creada');
+          if (!savedRecord) {
+            savedRecord = {
+              ...payload,
+              descripcion: descripcion || undefined,
+              id: `local-manada-${Date.now()}`,
+              created_at: new Date().toISOString(),
+            } as ManadaRecord;
+          }
+          manadasList.push(savedRecord);
+          showToast(
+            syncWarning ? `Manada guardada localmente (Supabase: ${syncWarning})` : 'Nueva manada creada',
+            Boolean(syncWarning)
+          );
         }
 
-        if (!isLiveDb) saveLocalManadas();
+        saveLocalManadas();
 
         closeManadaModal();
         updateManadaSelectDropdowns();
@@ -1053,17 +1210,23 @@ const supabaseAnonKey =
 
         if (!confirm(`¿Eliminar la manada "${m.nombre}"?`)) return;
 
-        if (isLiveDb && supabase) {
-          const { error } = await supabase.from('manadas').delete().eq('id', id);
-          if (error) {
-            console.error(error);
-            showToast('Error al eliminar en Supabase', true);
+        if (isLiveDb && supabase && isValidUuid(id)) {
+          try {
+            const { error } = await supabase.from('manadas').delete().eq('id', id);
+            if (error) {
+              console.error(error);
+              showToast(`Error al eliminar manada en Supabase: ${formatSupabaseError(error)}`, true);
+              return;
+            }
+          } catch (err) {
+            console.error(err);
+            showToast(`Error al eliminar manada en Supabase: ${formatSupabaseError(err)}`, true);
             return;
           }
         }
 
         manadasList = manadasList.filter((manada) => manada.id !== id);
-        if (!isLiveDb) saveLocalManadas();
+        saveLocalManadas();
 
         updateManadaSelectDropdowns();
         renderManadasBoard();
@@ -1077,10 +1240,10 @@ const supabaseAnonKey =
         if (!horse) return;
 
         const targetManada = manadasList.find((m) => m.id === newManadaId);
-        const manada_id = newManadaId || null;
+        const manada_id = isValidUuid(newManadaId) ? newManadaId : null;
         const manada_nombre = targetManada ? targetManada.nombre : null;
 
-        if (isLiveDb && supabase) {
+        if (isLiveDb && supabase && isValidUuid(horseId)) {
           try {
             const { error } = await supabase
               .from('caballos')
@@ -1089,14 +1252,14 @@ const supabaseAnonKey =
             if (error) throw error;
           } catch (err) {
             console.error('Error reasignando manada:', err);
-            showToast('Error de sincronización al mover de manada', true);
+            showToast(`Error de sincronización al mover de manada: ${formatSupabaseError(err)}`, true);
             return;
           }
         }
 
-        horse.manada_id = manada_id || undefined;
+        horse.manada_id = newManadaId || undefined;
         horse.manada_nombre = manada_nombre || undefined;
-        if (!isLiveDb) saveLocalHorses();
+        saveLocalHorses();
 
         renderManadasBoard();
         renderHorsesGrid();
@@ -1281,6 +1444,9 @@ const supabaseAnonKey =
 
             if (!error && data && data.length > 0) {
               supabaseHorses = data;
+              remoteHorsesCount = data.length;
+            } else if (!error && data) {
+              remoteHorsesCount = 0;
             } else if (error) {
               console.warn('[AlmasLibres] Error consultando caballos en Supabase:', error.message);
             }
@@ -1333,29 +1499,38 @@ const supabaseAnonKey =
         saveLocalHorses();
 
         // Si hay caballos en local que no están en Supabase, sincronizarlos automáticamente
-        if (isLiveDb && supabase && supabaseHorses.length < loadedHorses.length) {
+        if (isLiveDb && supabase) {
           const supabaseNames = new Set(supabaseHorses.map((h) => (h.nombre || '').toLowerCase().trim()));
           const missingInRemote = loadedHorses.filter((h) => !supabaseNames.has((h.nombre || '').toLowerCase().trim()));
           if (missingInRemote.length > 0) {
             console.log(`[AlmasLibres] Sincronizando ${missingInRemote.length} caballos locales hacia Supabase...`);
             try {
-              const isUuid = (val: any) => typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-              const toInsert = missingInRemote.map(({ id, created_at, ...rest }: any) => {
-                let safeManadaId = isUuid(rest.manada_id) ? rest.manada_id : null;
-                if (!safeManadaId && rest.manada_nombre) {
-                  const mMatch = manadasList.find((m) => m.nombre.toLowerCase().trim() === rest.manada_nombre.toLowerCase().trim() && isUuid(m.id));
-                  if (mMatch) safeManadaId = mMatch.id;
+              const cleanHorsesToInsert = missingInRemote.map((h) => buildHorseDbPayload(h));
+
+              // Intentar inserción en bloque
+              const { data: newHorses, error: horseInsErr } = await supabase.from('caballos').insert(cleanHorsesToInsert as any).select();
+              if (horseInsErr) {
+                console.warn('[AlmasLibres] Error en inserción en bloque de caballos, insertando uno por uno:', horseInsErr.message);
+                for (const singleHorse of cleanHorsesToInsert) {
+                  const { data: singleSaved, error: singleErr } = await supabase.from('caballos').insert(singleHorse as any).select();
+                  if (!singleErr && singleSaved && singleSaved[0]) {
+                    const nh = singleSaved[0];
+                    const localH = horsesList.find((h) => h.nombre.toLowerCase().trim() === nh.nombre.toLowerCase().trim());
+                    if (localH) {
+                      const oldHId = localH.id;
+                      localH.id = nh.id;
+                      sponsors.forEach((sp) => {
+                        if (sp.caballo_id === oldHId) sp.caballo_id = nh.id;
+                      });
+                    }
+                    remoteHorsesCount++;
+                  } else if (singleErr) {
+                    console.warn(`[AlmasLibres] Error insertando caballo individual (${singleHorse.nombre}):`, singleErr.message);
+                  }
                 }
-                return {
-                  ...rest,
-                  slug: rest.slug || rest.nombre.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-                  estado: rest.estado || 'disponible',
-                  manada_id: safeManadaId,
-                  manada_nombre: rest.manada_nombre || undefined,
-                };
-              });
-              const { data: newHorses, error: horseInsErr } = await supabase.from('caballos').insert(toInsert as any).select();
-              if (!horseInsErr && newHorses) {
+                saveLocalHorses();
+                saveLocalStorage();
+              } else if (newHorses) {
                 newHorses.forEach((nh) => {
                   const localH = horsesList.find((h) => h.nombre.toLowerCase().trim() === nh.nombre.toLowerCase().trim());
                   if (localH && localH.id !== nh.id) {
@@ -1366,6 +1541,7 @@ const supabaseAnonKey =
                     });
                   }
                 });
+                remoteHorsesCount += newHorses.length;
                 saveLocalHorses();
                 saveLocalStorage();
               }
@@ -1380,6 +1556,58 @@ const supabaseAnonKey =
         renderHorsesGrid();
         updateBadges();
         updateDiagnosticModalData();
+      }
+
+      async function ensureHorsesSyncedForIds(horseIds: string[]): Promise<Map<string, string>> {
+        const resolvedMap = new Map<string, string>();
+        horseIds.forEach((id) => resolvedMap.set(id, id));
+        if (!isLiveDb || !supabase) return resolvedMap;
+
+        for (const rawId of horseIds) {
+          if (isValidUuid(rawId)) continue;
+          const horse = horsesList.find((h) => h.id === rawId || h.slug === rawId);
+          if (!horse) continue;
+
+          try {
+            const { data: existingList } = await supabase
+              .from('caballos')
+              .select('id, nombre')
+              .ilike('nombre', horse.nombre.trim())
+              .limit(1);
+
+            let remoteId: string | null = existingList && existingList[0]?.id ? existingList[0].id : null;
+
+            if (!remoteId) {
+              const horsePayload = buildHorseDbPayload(horse);
+              const { data: insertedHorse, error: insErr } = await supabase
+                .from('caballos')
+                .insert([horsePayload as any])
+                .select('id')
+                .single();
+              if (!insErr && insertedHorse?.id) {
+                remoteId = insertedHorse.id;
+                remoteHorsesCount++;
+              }
+            }
+
+            if (remoteId && isValidUuid(remoteId)) {
+              const oldId = horse.id;
+              horse.id = remoteId;
+              resolvedMap.set(rawId, remoteId);
+              if (selectedHorseIds.has(oldId)) {
+                selectedHorseIds.delete(oldId);
+                selectedHorseIds.add(remoteId);
+              }
+              sponsors.forEach((sp) => {
+                if (sp.caballo_id === oldId) sp.caballo_id = remoteId!;
+              });
+              saveLocalHorses();
+            }
+          } catch (err) {
+            console.warn(`[AlmasLibres] No se pudo resolver UUID remoto para caballo ${horse.nombre}:`, err);
+          }
+        }
+        return resolvedMap;
       }
 
       function saveLocalHorses() {
@@ -1625,51 +1853,101 @@ const supabaseAnonKey =
           }
         }
 
-        const payload: Partial<HorseRecord> = {
+        const existingHorse = id ? horsesList.find((h) => h.id === id) : undefined;
+        const dbPayload = buildHorseDbPayload({
           nombre,
+          slug: existingHorse?.slug,
           foto,
           estado,
+          destacado: existingHorse?.destacado,
           manada_id: manada_id || undefined,
           manada_nombre: manada_nombre || undefined,
           descripcion,
-        };
+        });
+        let syncWarning = '';
 
         if (id) {
-          if (isLiveDb && supabase) {
-            const { error } = await supabase.from('caballos').update(payload).eq('id', id);
-            if (error) {
-              console.error(error);
-              showToast('Error al actualizar en Supabase', true);
-              return;
-            }
-          }
           const idx = horsesList.findIndex((h) => h.id === id);
-          if (idx !== -1) horsesList[idx] = { ...horsesList[idx], ...payload };
-          showToast('Caballo actualizado con éxito');
-        } else {
-          const newId = isLiveDb ? undefined : `local-horse-${Date.now()}`;
+          let syncedHorse: HorseRecord | null = null;
           if (isLiveDb && supabase) {
-            const { data, error } = await supabase.from('caballos').insert([payload]).select().single();
-            if (error) {
-              console.error(error);
-              showToast('Error al guardar caballo en Supabase', true);
-              return;
+            try {
+              if (isValidUuid(id)) {
+                const { data, error } = await supabase.from('caballos').update(dbPayload as any).eq('id', id).select().single();
+                if (error) syncWarning = formatSupabaseError(error);
+                else if (data) syncedHorse = data;
+              } else {
+                const { data, error } = await supabase.from('caballos').insert([dbPayload as any]).select().single();
+                if (error) syncWarning = formatSupabaseError(error);
+                else if (data) syncedHorse = data;
+              }
+            } catch (err) {
+              syncWarning = formatSupabaseError(err);
             }
-            if (data) horsesList.unshift(data);
-          } else {
-            const newHorse = { ...payload, id: newId!, created_at: new Date().toISOString() } as HorseRecord;
-            horsesList.unshift(newHorse);
           }
-          showToast('Nuevo caballo registrado');
+          if (idx !== -1) {
+            if (syncedHorse) {
+              const oldId = horsesList[idx].id;
+              horsesList[idx] = syncedHorse;
+              if (oldId !== syncedHorse.id) {
+                sponsors.forEach((sp) => {
+                  if (sp.caballo_id === oldId) sp.caballo_id = syncedHorse!.id;
+                });
+                saveLocalStorage();
+              }
+            } else {
+              horsesList[idx] = {
+                ...horsesList[idx],
+                ...dbPayload,
+                descripcion: dbPayload.descripcion || undefined,
+                manada_id: dbPayload.manada_id || undefined,
+                manada_nombre: dbPayload.manada_nombre || undefined,
+              };
+            }
+          }
+          showToast(
+            syncWarning ? `Caballo actualizado localmente (Supabase: ${syncWarning})` : 'Caballo actualizado con éxito',
+            Boolean(syncWarning)
+          );
+        } else {
+          let newHorseRecord: HorseRecord | null = null;
+          if (isLiveDb && supabase) {
+            try {
+              const { data, error } = await supabase.from('caballos').insert([dbPayload as any]).select().single();
+              if (error) {
+                syncWarning = formatSupabaseError(error);
+              } else if (data) {
+                newHorseRecord = data;
+                remoteHorsesCount++;
+              }
+            } catch (err) {
+              syncWarning = formatSupabaseError(err);
+            }
+          }
+          if (!newHorseRecord) {
+            newHorseRecord = {
+              ...dbPayload,
+              descripcion: dbPayload.descripcion || undefined,
+              manada_id: dbPayload.manada_id || undefined,
+              manada_nombre: dbPayload.manada_nombre || undefined,
+              id: `local-horse-${Date.now()}`,
+              created_at: new Date().toISOString(),
+            } as HorseRecord;
+          }
+          horsesList.unshift(newHorseRecord);
+          showToast(
+            syncWarning ? `Caballo guardado localmente (Supabase: ${syncWarning})` : 'Nuevo caballo registrado',
+            Boolean(syncWarning)
+          );
         }
 
-        if (!isLiveDb) saveLocalHorses();
+        saveLocalHorses();
 
         closeHorseModal();
         updateHorseSelectDropdowns();
         renderManadasBoard();
         renderHorsesGrid();
         updateBadges();
+        updateDiagnosticModalData();
       });
 
       async function deleteHorse(id: string) {
@@ -1684,22 +1962,30 @@ const supabaseAnonKey =
 
         if (!confirm(`¿Eliminar a ${horse.nombre} de la manada?`)) return;
 
-        if (isLiveDb && supabase) {
-          const { error } = await supabase.from('caballos').delete().eq('id', id);
-          if (error) {
-            console.error(error);
-            showToast('Error al eliminar en Supabase', true);
+        if (isLiveDb && supabase && isValidUuid(id)) {
+          try {
+            const { error } = await supabase.from('caballos').delete().eq('id', id);
+            if (error) {
+              console.error(error);
+              showToast(`Error al eliminar caballo en Supabase: ${formatSupabaseError(error)}`, true);
+              return;
+            }
+            remoteHorsesCount = Math.max(0, remoteHorsesCount - 1);
+          } catch (err) {
+            console.error(err);
+            showToast(`Error al eliminar caballo en Supabase: ${formatSupabaseError(err)}`, true);
             return;
           }
         }
 
         horsesList = horsesList.filter((h) => h.id !== id);
-        if (!isLiveDb) saveLocalHorses();
+        saveLocalHorses();
 
         updateHorseSelectDropdowns();
         renderManadasBoard();
         renderHorsesGrid();
         updateBadges();
+        updateDiagnosticModalData();
         showToast('Caballo eliminado');
       }
 
@@ -1979,6 +2265,9 @@ const supabaseAnonKey =
 
             if (!sponsorsError && sponsorsData && sponsorsData.length > 0) {
               supabaseSponsors = sponsorsData;
+              remoteSponsorsCount = sponsorsData.length;
+            } else if (!sponsorsError && sponsorsData) {
+              remoteSponsorsCount = 0;
             } else if (sponsorsError) {
               console.warn('[AlmasLibres] Error al leer padrinos en Supabase:', sponsorsError.message);
             }
@@ -2028,7 +2317,7 @@ const supabaseAnonKey =
         saveLocalStorage();
 
         // Sincronizar hacia Supabase si hay padrinos locales faltantes en la base remota
-        if (isLiveDb && supabase && supabaseSponsors.length < loadedSponsors.length) {
+        if (isLiveDb && supabase) {
           const supabaseKeys = new Set(
             supabaseSponsors.map((s) => `${(s.nombre || '').toLowerCase().trim()}::${(s.caballo_nombre || '').toLowerCase().trim()}`)
           );
@@ -2039,14 +2328,48 @@ const supabaseAnonKey =
           if (missingInRemote.length > 0) {
             console.log(`[AlmasLibres] Sincronizando ${missingInRemote.length} padrinos locales a Supabase...`);
             try {
-              const toInsert = missingInRemote.map(({ id, created_at, ...rest }: any) => ({
-                ...rest,
-                caballo_id: rest.caballo_id || 'general',
-                caballo_nombre: rest.caballo_nombre || 'Caballo',
-                estado: rest.estado || 'activo',
-              }));
-              const { data: newSps, error: spInsErr } = await supabase.from('padrinos').insert(toInsert as any).select();
-              if (!spInsErr && newSps) {
+              const missingHorseIds = Array.from(new Set(missingInRemote.map((s) => s.caballo_id).filter(Boolean)));
+              const resolvedHorseIds = await ensureHorsesSyncedForIds(missingHorseIds);
+
+              const cleanSponsorsToInsert = missingInRemote.map((s) => {
+                const matchedHorse = findHorseMatch(resolvedHorseIds.get(s.caballo_id) || s.caballo_id, s.caballo_nombre);
+                const resolvedHorseId = matchedHorse ? matchedHorse.id : (resolvedHorseIds.get(s.caballo_id) || s.caballo_id);
+                if (matchedHorse && s.caballo_id !== matchedHorse.id) {
+                  s.caballo_id = matchedHorse.id;
+                }
+                return buildSponsorDbPayload({
+                  ...s,
+                  caballo_id: resolvedHorseId,
+                  caballo_nombre: matchedHorse ? matchedHorse.nombre : s.caballo_nombre,
+                });
+              });
+
+              const { data: newSps, error: spInsErr } = await supabase.from('padrinos').insert(cleanSponsorsToInsert as any).select();
+              if (spInsErr) {
+                console.warn('[AlmasLibres] Falló lote de padrinos, intentando uno por uno:', spInsErr.message);
+                for (const singleSp of cleanSponsorsToInsert) {
+                  const { data: singleSaved, error: singleErr } = await supabase.from('padrinos').insert(singleSp as any).select();
+                  if (!singleErr && singleSaved && singleSaved[0]) {
+                    const nsp = singleSaved[0];
+                    const localSp = sponsors.find(
+                      (s) =>
+                        s.nombre.toLowerCase().trim() === nsp.nombre.toLowerCase().trim() &&
+                        s.caballo_nombre.toLowerCase().trim() === nsp.caballo_nombre.toLowerCase().trim()
+                    );
+                    if (localSp && localSp.id !== nsp.id) {
+                      const oldId = localSp.id;
+                      localSp.id = nsp.id;
+                      reports.forEach((r) => {
+                        if (r.padrino_id === oldId) r.padrino_id = nsp.id;
+                      });
+                    }
+                    remoteSponsorsCount++;
+                  } else if (singleErr) {
+                    console.warn(`[AlmasLibres] Error insertando padrino (${singleSp.nombre}):`, singleErr.message);
+                  }
+                }
+                saveLocalStorage();
+              } else if (newSps) {
                 newSps.forEach((nsp) => {
                   const localSp = sponsors.find(
                     (s) =>
@@ -2061,6 +2384,7 @@ const supabaseAnonKey =
                     });
                   }
                 });
+                remoteSponsorsCount += newSps.length;
                 saveLocalStorage();
               }
             } catch (syncErr) {
@@ -2406,9 +2730,7 @@ const supabaseAnonKey =
 
         // 5. Sincronización asíncrona segura con Supabase
         if (isLiveDb && supabase) {
-          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(padrinoId);
-
-          if (isUuid) {
+          if (isValidUuid(padrinoId)) {
             try {
               if (nextState) {
                 const { error } = await supabase.from('reportes_mensuales').upsert({
@@ -2432,17 +2754,19 @@ const supabaseAnonKey =
               return;
             } catch (err: any) {
               console.warn('[AlmasLibres] Error sincronizando reporte en Supabase:', err);
-              showToast(`Guardado en el dispositivo (Supabase diferido: ${err.message || 'error'})`, false);
+              showToast(`Guardado en el dispositivo (Supabase diferido: ${formatSupabaseError(err)})`, false);
               return;
             }
           } else {
             // El padrino tiene ID local: sincronizamos el padrino para obtener su UUID en Supabase
             try {
               if (sponsor) {
-                const { id: _oldId, created_at: _c, ...spPayload } = sponsor as any;
+                const resolvedMap = await ensureHorsesSyncedForIds([sponsor.caballo_id]);
+                const resolvedHorseId = resolvedMap.get(sponsor.caballo_id) || sponsor.caballo_id;
+                const spPayload = buildSponsorDbPayload({ ...sponsor, caballo_id: resolvedHorseId });
                 const { data: newSp, error: spErr } = await supabase
                   .from('padrinos')
-                  .insert([spPayload])
+                  .insert([spPayload as any])
                   .select()
                   .single();
 
@@ -2450,13 +2774,14 @@ const supabaseAnonKey =
                   const oldId = sponsor.id;
                   const newId = newSp.id;
                   sponsor.id = newId;
+                  sponsor.caballo_id = newSp.caballo_id;
 
                   // Actualizar referencias en los reportes
                   reports.forEach((r) => {
                     if (r.padrino_id === oldId) r.padrino_id = newId;
                   });
-                  localStorage.setItem('almas_sponsors', JSON.stringify(sponsors));
-                  localStorage.setItem(`almas_reports_${activeYear}`, JSON.stringify(reports));
+                  remoteSponsorsCount++;
+                  saveLocalStorage();
 
                   if (nextState) {
                     await supabase.from('reportes_mensuales').upsert({
@@ -2468,6 +2793,7 @@ const supabaseAnonKey =
                     }, { onConflict: 'padrino_id,anio,mes' });
                   }
                   renderTable(); // actualizar data-padrino-id en los botones
+                  updateDiagnosticModalData();
                   showToast(nextState ? `Reporte de ${MONTH_NAMES[month - 1]} sincronizado con Supabase` : `Reporte desmarcado`);
                   return;
                 }
@@ -2513,7 +2839,7 @@ const supabaseAnonKey =
       function openAddModal() {
         (document.getElementById('formSponsorId') as HTMLInputElement).value = '';
         sponsorForm.reset();
-        (document.getElementById('formFechaInicio') as HTMLInputElement).value = new Date().toISOString().split('T')[0];
+        (document.getElementById('formFechaInicio') as HTMLInputElement).value = getTodayLocalDate();
         modalTitle.textContent = 'Nuevo Padrino';
 
         // Resetear selección múltiple de caballos
@@ -2530,17 +2856,21 @@ const supabaseAnonKey =
 
         (document.getElementById('formSponsorId') as HTMLInputElement).value = sp.id;
         (document.getElementById('formNombre') as HTMLInputElement).value = sp.nombre;
-        (document.getElementById('formFechaInicio') as HTMLInputElement).value = sp.fecha_inicio || '';
-        (document.getElementById('formEstado') as HTMLSelectElement).value = sp.estado;
+        (document.getElementById('formFechaInicio') as HTMLInputElement).value = sp.fecha_inicio || getTodayLocalDate();
+        (document.getElementById('formEstado') as HTMLSelectElement).value = normalizeSponsorStatus(sp.estado);
         (document.getElementById('formTelefono') as HTMLInputElement).value = sp.telefono || '';
         (document.getElementById('formEmail') as HTMLInputElement).value = sp.email || '';
         (document.getElementById('formMonto') as HTMLInputElement).value = sp.monto ? String(sp.monto) : '';
-        (document.getElementById('formMoneda') as HTMLSelectElement).value = sp.moneda || 'ARS';
+        (document.getElementById('formMoneda') as HTMLSelectElement).value =
+          String(sp.moneda || 'ARS').toUpperCase().trim() === 'USD' ? 'USD' : 'ARS';
         (document.getElementById('formNotas') as HTMLTextAreaElement).value = sp.notas || '';
 
-        // En edición, cargamos el caballo actual en la selección
+        // En edición, cargamos el caballo actual en la selección (resolviendo también por nombre/slug)
         selectedHorseIds.clear();
-        if (sp.caballo_id) {
+        const matchedHorse = findHorseMatch(sp.caballo_id, sp.caballo_nombre);
+        if (matchedHorse) {
+          selectedHorseIds.add(matchedHorse.id);
+        } else if (sp.caballo_id) {
           selectedHorseIds.add(sp.caballo_id);
         }
         pickerHorseSearch.value = '';
@@ -2564,53 +2894,39 @@ const supabaseAnonKey =
 
         const id = (document.getElementById('formSponsorId') as HTMLInputElement).value;
         const nombre = (document.getElementById('formNombre') as HTMLInputElement).value.trim();
-        const fecha_inicio = (document.getElementById('formFechaInicio') as HTMLInputElement).value;
-        const estado = (document.getElementById('formEstado') as HTMLSelectElement).value as any;
-        const telefono = (document.getElementById('formTelefono') as HTMLInputElement).value.trim() || undefined;
-        const email = (document.getElementById('formEmail') as HTMLInputElement).value.trim() || undefined;
-        const monto = Number((document.getElementById('formMonto') as HTMLInputElement).value) || undefined;
-        const moneda = (document.getElementById('formMoneda') as HTMLSelectElement).value;
-        const notas = (document.getElementById('formNotas') as HTMLTextAreaElement).value.trim() || undefined;
+        if (!nombre) {
+          alert('Por favor ingresá el nombre y apellido del padrino.');
+          return;
+        }
 
-        if (id) {
-          // Edición de un registro existente
-          const firstSelectedHorseId = Array.from(selectedHorseIds)[0];
-          const matchedHorse = horsesList.find((h) => h.id === firstSelectedHorseId);
-          const caballo_nombre = matchedHorse ? matchedHorse.nombre : 'Caballo';
+        const fecha_inicio = (document.getElementById('formFechaInicio') as HTMLInputElement).value || getTodayLocalDate();
+        const estado = normalizeSponsorStatus((document.getElementById('formEstado') as HTMLSelectElement).value);
+        const telefono = (document.getElementById('formTelefono') as HTMLInputElement).value.trim();
+        const email = (document.getElementById('formEmail') as HTMLInputElement).value.trim();
+        const rawMontoStr = (document.getElementById('formMonto') as HTMLInputElement).value.trim();
+        const monto = rawMontoStr !== '' ? Number(rawMontoStr.replace(',', '.')) : undefined;
+        const moneda = (document.getElementById('formMoneda') as HTMLSelectElement).value || 'ARS';
+        const notas = (document.getElementById('formNotas') as HTMLTextAreaElement).value.trim();
 
-          const payload: Partial<Sponsor> = {
-            nombre,
-            caballo_id: firstSelectedHorseId,
-            caballo_nombre,
-            fecha_inicio,
-            estado,
-            telefono,
-            email,
-            monto,
-            moneda,
-            notas,
-          };
+        btnModalSave.disabled = true;
+        const prevBtnText = btnModalSave.textContent || 'Guardar Padrinazgo';
+        btnModalSave.textContent = 'Guardando...';
 
-          if (isLiveDb && supabase) {
-            const { error } = await supabase.from('padrinos').update(payload).eq('id', id);
-            if (error) {
-              console.error(error);
-              showToast('Error al actualizar en Supabase', true);
-              return;
-            }
-          }
-          const idx = sponsors.findIndex((s) => s.id === id);
-          if (idx !== -1) sponsors[idx] = { ...sponsors[idx], ...payload };
-          showToast('Padrino actualizado con éxito');
-        } else {
-          // Alta: Soporta apadrinar MÚLTIPLES caballos simultáneamente
+        try {
           const horseIdsArray = Array.from(selectedHorseIds);
-          const newSponsorsToInsert: Array<Omit<Sponsor, 'id'>> = horseIdsArray.map((horseId) => {
-            const matchedHorse = horsesList.find((h) => h.id === horseId);
-            return {
+          const resolvedHorseIds = await ensureHorsesSyncedForIds(horseIdsArray);
+
+          if (id) {
+            // Edición de un registro existente
+            const rawHorseId = horseIdsArray[0];
+            const firstSelectedHorseId = resolvedHorseIds.get(rawHorseId) || rawHorseId;
+            const matchedHorse = findHorseMatch(firstSelectedHorseId);
+            const caballo_nombre = matchedHorse ? matchedHorse.nombre : 'Caballo';
+
+            const dbPayload = buildSponsorDbPayload({
               nombre,
-              caballo_id: horseId,
-              caballo_nombre: matchedHorse ? matchedHorse.nombre : 'Caballo',
+              caballo_id: firstSelectedHorseId,
+              caballo_nombre,
               fecha_inicio,
               estado,
               telefono,
@@ -2618,53 +2934,189 @@ const supabaseAnonKey =
               monto,
               moneda,
               notas,
-            };
-          });
+            });
 
-          if (isLiveDb && supabase) {
-            const { data, error } = await supabase.from('padrinos').insert(newSponsorsToInsert).select();
-            if (error) {
-              console.error(error);
-              showToast('Error al guardar en Supabase', true);
-              return;
+            const idx = sponsors.findIndex((s) => s.id === id);
+            let syncErrorMsg = '';
+
+            if (isLiveDb && supabase) {
+              try {
+                if (isValidUuid(id)) {
+                  const { error } = await supabase.from('padrinos').update(dbPayload as any).eq('id', id);
+                  if (error) {
+                    console.error('[AlmasLibres] Error actualizando padrino en Supabase:', error);
+                    syncErrorMsg = formatSupabaseError(error);
+                  }
+                } else {
+                  const { data: insertedSp, error } = await supabase
+                    .from('padrinos')
+                    .insert([dbPayload as any])
+                    .select()
+                    .single();
+                  if (error) {
+                    console.error('[AlmasLibres] Error sincronizando edición de padrino en Supabase:', error);
+                    syncErrorMsg = formatSupabaseError(error);
+                  } else if (insertedSp && idx !== -1) {
+                    const oldId = sponsors[idx].id;
+                    sponsors[idx] = insertedSp;
+                    reports.forEach((r) => {
+                      if (r.padrino_id === oldId) r.padrino_id = insertedSp.id;
+                    });
+                    remoteSponsorsCount++;
+                  }
+                }
+              } catch (err) {
+                console.error('[AlmasLibres] Excepción actualizando padrino en Supabase:', err);
+                syncErrorMsg = formatSupabaseError(err);
+              }
             }
-            if (data && data.length > 0) {
-              sponsors.unshift(...data);
+
+            if (idx !== -1 && (syncErrorMsg || !isLiveDb || isValidUuid(id))) {
+              sponsors[idx] = {
+                ...sponsors[idx],
+                ...dbPayload,
+                telefono: dbPayload.telefono || undefined,
+                email: dbPayload.email || undefined,
+                monto: dbPayload.monto !== null ? dbPayload.monto : undefined,
+                notas: dbPayload.notas || undefined,
+              };
             }
+
+            saveLocalStorage();
+            showToast(
+              syncErrorMsg
+                ? `Guardado localmente (Supabase: ${syncErrorMsg})`
+                : 'Padrino actualizado con éxito',
+              Boolean(syncErrorMsg)
+            );
           } else {
-            newSponsorsToInsert.forEach((sp, i) => {
-              sponsors.unshift({
-                ...sp,
-                id: `local-${Date.now()}-${i}`,
-                created_at: new Date().toISOString(),
+            // Alta: Soporta apadrinar MÚLTIPLES caballos simultáneamente
+            const newSponsorsToInsert = horseIdsArray.map((rawHorseId) => {
+              const horseId = resolvedHorseIds.get(rawHorseId) || rawHorseId;
+              const matchedHorse = findHorseMatch(horseId);
+              return buildSponsorDbPayload({
+                nombre,
+                caballo_id: horseId,
+                caballo_nombre: matchedHorse ? matchedHorse.nombre : 'Caballo',
+                fecha_inicio,
+                estado,
+                telefono,
+                email,
+                monto,
+                moneda,
+                notas,
               });
             });
+
+            let savedRemote: Sponsor[] = [];
+            let unsavedLocalPayloads: typeof newSponsorsToInsert = [];
+            let syncErrorMsg = '';
+
+            if (isLiveDb && supabase) {
+              try {
+                const { data, error } = await supabase.from('padrinos').insert(newSponsorsToInsert as any).select();
+                if (!error && data && data.length > 0) {
+                  savedRemote = data;
+                } else if (error) {
+                  console.error('[AlmasLibres] Error guardando padrino(s) en Supabase:', error);
+                  syncErrorMsg = formatSupabaseError(error);
+
+                  if (newSponsorsToInsert.length > 1) {
+                    for (const singlePayload of newSponsorsToInsert) {
+                      const { data: oneData, error: oneErr } = await supabase
+                        .from('padrinos')
+                        .insert([singlePayload as any])
+                        .select()
+                        .single();
+                      if (!oneErr && oneData) {
+                        savedRemote.push(oneData);
+                      } else {
+                        unsavedLocalPayloads.push(singlePayload);
+                        if (oneErr) syncErrorMsg = formatSupabaseError(oneErr);
+                      }
+                    }
+                  } else {
+                    unsavedLocalPayloads = newSponsorsToInsert;
+                  }
+                } else {
+                  // !error pero Supabase no devolvió filas
+                  unsavedLocalPayloads = newSponsorsToInsert;
+                }
+              } catch (err) {
+                console.error('[AlmasLibres] Excepción guardando padrino en Supabase:', err);
+                syncErrorMsg = formatSupabaseError(err);
+                unsavedLocalPayloads = newSponsorsToInsert;
+              }
+            } else {
+              unsavedLocalPayloads = newSponsorsToInsert;
+            }
+
+            if (savedRemote.length > 0) {
+              sponsors.unshift(...savedRemote);
+              remoteSponsorsCount += savedRemote.length;
+            }
+
+            if (unsavedLocalPayloads.length > 0) {
+              const nowTs = Date.now();
+              unsavedLocalPayloads.forEach((sp, i) => {
+                sponsors.unshift({
+                  ...sp,
+                  telefono: sp.telefono || undefined,
+                  email: sp.email || undefined,
+                  monto: sp.monto !== null ? sp.monto : undefined,
+                  notas: sp.notas || undefined,
+                  id: `local-${nowTs}-${i}`,
+                  created_at: new Date().toISOString(),
+                });
+              });
+            }
+
+            saveLocalStorage();
+
+            if (syncErrorMsg) {
+              showToast(`Guardado localmente (Supabase: ${syncErrorMsg})`, true);
+            } else if (isLiveDb) {
+              showToast(
+                horseIdsArray.length > 1
+                  ? `Se registraron los ${horseIdsArray.length} apadrinamientos en Supabase`
+                  : 'Nuevo padrino guardado en Supabase'
+              );
+            } else {
+              showToast(
+                horseIdsArray.length > 1
+                  ? `Se registraron los apadrinamientos para los ${horseIdsArray.length} caballos`
+                  : 'Nuevo padrino registrado'
+              );
+            }
           }
 
-          showToast(
-            horseIdsArray.length > 1
-              ? `Se registraron los apadrinamientos para los ${horseIdsArray.length} caballos`
-              : 'Nuevo padrino registrado'
-          );
+          closeModal();
+          renderTable();
+          updateMetrics();
+          updateBadges();
+          updateDiagnosticModalData();
+        } finally {
+          btnModalSave.disabled = false;
+          btnModalSave.textContent = prevBtnText;
         }
-
-        if (!isLiveDb) saveLocalStorage();
-
-        closeModal();
-        renderTable();
-        updateMetrics();
-        updateBadges();
       });
 
       async function deleteSponsor(id: string) {
         const sp = sponsors.find((s) => s.id === id);
         if (!confirm(`¿Eliminar el apadrinamiento de ${sp?.nombre || 'este padrino'} para ${sp?.caballo_nombre || 'el caballo'}?`)) return;
 
-        if (isLiveDb && supabase) {
-          const { error } = await supabase.from('padrinos').delete().eq('id', id);
-          if (error) {
-            console.error(error);
-            showToast('Error al eliminar en Supabase', true);
+        if (isLiveDb && supabase && isValidUuid(id)) {
+          try {
+            const { error } = await supabase.from('padrinos').delete().eq('id', id);
+            if (error) {
+              console.error('[AlmasLibres] Error eliminando padrino en Supabase:', error);
+              showToast(`Error al eliminar en Supabase: ${formatSupabaseError(error)}`, true);
+              return;
+            }
+            remoteSponsorsCount = Math.max(0, remoteSponsorsCount - 1);
+          } catch (err) {
+            console.error('[AlmasLibres] Excepción eliminando padrino en Supabase:', err);
+            showToast(`Error al eliminar en Supabase: ${formatSupabaseError(err)}`, true);
             return;
           }
         }
@@ -2672,11 +3124,12 @@ const supabaseAnonKey =
         sponsors = sponsors.filter((s) => s.id !== id);
         reports = reports.filter((r) => r.padrino_id !== id);
 
-        if (!isLiveDb) saveLocalStorage();
+        saveLocalStorage();
 
         renderTable();
         updateMetrics();
         updateBadges();
+        updateDiagnosticModalData();
         showToast('Apadrinamiento eliminado');
       }
 
@@ -2949,20 +3402,8 @@ const supabaseAnonKey =
 
           if (isLiveDb && supabase) {
             try {
-              if (newHorsesCount > 0) {
-                const horsesToInsert = horsesList
-                  .filter((h) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(h.id))
-                  .map(({ id, created_at, ...rest }: any) => rest);
-                if (horsesToInsert.length > 0) {
-                  await supabase.from('caballos').insert(horsesToInsert as any);
-                }
-              }
-              const sponsorsToInsert = sponsors
-                .filter((s) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.id))
-                .map(({ id, created_at, ...rest }: any) => rest);
-              if (sponsorsToInsert.length > 0) {
-                await supabase.from('padrinos').insert(sponsorsToInsert as any);
-              }
+              await loadHorsesData();
+              await loadSponsorsData();
             } catch (syncErr) {
               console.warn('[AlmasLibres] Sincronización diferida tras importar CSV:', syncErr);
             }
@@ -3016,11 +3457,11 @@ const supabaseAnonKey =
 
         if (diagHorsesTotal) diagHorsesTotal.textContent = `${horsesList.length} total`;
         if (diagHorsesLocal) diagHorsesLocal.textContent = `${localHorsesCount} en navegador`;
-        if (diagHorsesRemote) diagHorsesRemote.textContent = isLiveDb ? `${horsesList.length} en la base` : 'Supabase no conectado';
+        if (diagHorsesRemote) diagHorsesRemote.textContent = isLiveDb ? `${remoteHorsesCount} en Supabase` : 'Supabase no conectado';
 
         if (diagSponsorsTotal) diagSponsorsTotal.textContent = `${sponsors.length} total`;
         if (diagSponsorsLocal) diagSponsorsLocal.textContent = `${localSponsorsCount} en navegador`;
-        if (diagSponsorsRemote) diagSponsorsRemote.textContent = isLiveDb ? `${sponsors.length} en la base` : 'Supabase no conectado';
+        if (diagSponsorsRemote) diagSponsorsRemote.textContent = isLiveDb ? `${remoteSponsorsCount} en Supabase` : 'Supabase no conectado';
       }
 
       async function testSupabaseConnection(targetUrl?: string, targetKey?: string) {
@@ -3030,37 +3471,43 @@ const supabaseAnonKey =
         diagTestResult.style.color = 'var(--text)';
         diagTestResult.textContent = 'Probando conexión con Supabase...';
 
-        const url = targetUrl || activeSupabaseUrl;
-        const key = targetKey || activeSupabaseKey;
+        const url = stripQuotes(targetUrl || activeSupabaseUrl);
+        const key = stripQuotes(targetKey || activeSupabaseKey);
 
-        if (!url || !key) {
+        if (!isValidSupabaseCredentials(url, key)) {
           diagTestResult.style.background = '#ffe3e3';
           diagTestResult.style.color = '#c92a2a';
-          diagTestResult.textContent = '✕ No hay URL o Clave anon configurada.';
+          diagTestResult.textContent = '✕ URL o Clave anon inválida o incompleta (debe empezar con https://).';
           return;
         }
 
         try {
           const testClient = createClient(url, key);
-          const { count, error } = await testClient.from('caballos').select('*', { count: 'exact', head: true });
-          if (error) throw error;
+          const [horsesRes, sponsorsRes] = await Promise.all([
+            testClient.from('caballos').select('*', { count: 'exact', head: true }),
+            testClient.from('padrinos').select('*', { count: 'exact', head: true }),
+          ]);
+
+          if (horsesRes.error) throw horsesRes.error;
+          if (sponsorsRes.error) throw sponsorsRes.error;
+
           diagTestResult.style.background = '#d3f9d8';
           diagTestResult.style.color = '#2b8a3e';
-          diagTestResult.textContent = `✓ Conexión exitosa con Supabase (${count || 0} caballos encontrados).`;
+          diagTestResult.textContent = `✓ Conexión exitosa con Supabase (${horsesRes.count || 0} caballos, ${sponsorsRes.count || 0} padrinos).`;
         } catch (err: any) {
           diagTestResult.style.background = '#ffe3e3';
           diagTestResult.style.color = '#c92a2a';
-          diagTestResult.textContent = `✕ Error conectando a Supabase: ${err.message || err}`;
+          diagTestResult.textContent = `✕ Error en Supabase: ${formatSupabaseError(err)}`;
         }
       }
 
       async function saveSupabaseConfig() {
         if (!inputDiagSupabaseUrl || !inputDiagSupabaseKey) return;
-        const newUrl = inputDiagSupabaseUrl.value.trim();
-        const newKey = inputDiagSupabaseKey.value.trim();
+        const newUrl = stripQuotes(inputDiagSupabaseUrl.value);
+        const newKey = stripQuotes(inputDiagSupabaseKey.value);
 
-        if (!newUrl || !newKey) {
-          alert('Por favor ingresá tanto la URL como la clave anon de Supabase.');
+        if (!isValidSupabaseCredentials(newUrl, newKey)) {
+          alert('Por favor ingresá una URL válida (https://...) y la clave anon pública de Supabase.');
           return;
         }
 
@@ -3075,6 +3522,25 @@ const supabaseAnonKey =
         updateDiagnosticModalData();
         await testSupabaseConnection(newUrl, newKey);
         showToast('Credenciales guardadas y conexión actualizada');
+        await loadManadasData();
+        await loadHorsesData();
+        await loadSponsorsData();
+      }
+
+      async function clearSupabaseConfigOverride() {
+        localStorage.removeItem('almas_supabase_url');
+        localStorage.removeItem('almas_supabase_anon_key');
+        activeSupabaseUrl = serverUrl || (defaultSupabase ? (defaultSupabase as any).supabaseUrl : '');
+        activeSupabaseKey = serverKey || (defaultSupabase ? (defaultSupabase as any).supabaseKey : '');
+        isSupabaseConfigured = isValidSupabaseCredentials(activeSupabaseUrl, activeSupabaseKey);
+        supabase = isSupabaseConfigured ? createClient(activeSupabaseUrl, activeSupabaseKey) : defaultSupabase;
+        isLiveDb = Boolean(supabase && isSupabaseConfigured);
+
+        updateDbStatus();
+        updateDiagnosticModalData();
+        await testSupabaseConnection(activeSupabaseUrl, activeSupabaseKey);
+        showToast('Credenciales restauradas a las del servidor');
+        await loadManadasData();
         await loadHorsesData();
         await loadSponsorsData();
       }
@@ -3128,24 +3594,21 @@ const supabaseAnonKey =
             if (data.horses && data.horses.length > 0) {
               horsesList = data.horses;
               saveLocalHorses();
-              if (isLiveDb && supabase) {
-                const toInsert = data.horses.map(({ id, created_at, ...rest }: any) => rest);
-                await supabase.from('caballos').insert(toInsert as any);
-              }
             }
 
             if (data.sponsors && data.sponsors.length > 0) {
               sponsors = data.sponsors;
               saveLocalStorage();
-              if (isLiveDb && supabase) {
-                const toInsert = data.sponsors.map(({ id, created_at, ...rest }: any) => rest);
-                await supabase.from('padrinos').insert(toInsert as any);
-              }
             }
 
             if (data.manadas && data.manadas.length > 0) {
               manadasList = data.manadas;
               saveLocalManadas();
+            }
+
+            if (data.reports && data.reports.length > 0) {
+              reports = data.reports;
+              localStorage.setItem(`almas_reports_${data.activeYear || activeYear}`, JSON.stringify(reports));
             }
 
             closeBackupModal();
@@ -3155,7 +3618,28 @@ const supabaseAnonKey =
             renderTable();
             updateMetrics();
             updateBadges();
-            showToast('Datos restaurados correctamente');
+            showToast('Datos restaurados localmente. Sincronizando con Supabase...');
+
+            if (isLiveDb && supabase) {
+              try {
+                await loadHorsesData();
+                await loadSponsorsData();
+                const safeReports = reports
+                  .filter((r) => isValidUuid(r.padrino_id))
+                  .map((r) => ({
+                    padrino_id: r.padrino_id,
+                    anio: r.anio,
+                    mes: r.mes,
+                    enviado: Boolean(r.enviado),
+                  }));
+                if (safeReports.length > 0) {
+                  await supabase.from('reportes_mensuales').upsert(safeReports as any, { onConflict: 'padrino_id,anio,mes' });
+                }
+                showToast(`¡Respaldo sincronizado con Supabase! (${horsesList.length} caballos, ${sponsors.length} padrinos)`);
+              } catch (syncErr) {
+                console.warn('[AlmasLibres] Error sincronizando a Supabase post-restore:', syncErr);
+              }
+            }
           }
         } catch (err: any) {
           alert('Error leyendo el archivo JSON: ' + (err.message || err));
@@ -3277,6 +3761,10 @@ const supabaseAnonKey =
           btnSaveSupabaseCreds.addEventListener('click', saveSupabaseConfig);
         }
 
+        if (btnClearSupabaseCreds) {
+          btnClearSupabaseCreds.addEventListener('click', clearSupabaseConfigOverride);
+        }
+
         const btnExportFullJson = document.getElementById('btnExportFullJson');
         if (btnExportFullJson) btnExportFullJson.addEventListener('click', exportFullJsonBackup);
 
@@ -3293,11 +3781,30 @@ const supabaseAnonKey =
         const btnForceResync = document.getElementById('btnForceResync');
         if (btnForceResync) {
           btnForceResync.addEventListener('click', async () => {
-            btnForceResync.textContent = 'Sincronizando...';
-            await loadHorsesData();
-            await loadSponsorsData();
-            btnForceResync.innerHTML = '<span>🔄</span> Forzar Resincronización Completa con Supabase';
-            showToast('Sincronización completada');
+            btnForceResync.textContent = 'Sincronizando con Supabase...';
+            try {
+              if (!isLiveDb || !supabase) {
+                showToast('⚠️ No hay conexión activa a Supabase. Revisa la URL y Clave.', true);
+                btnForceResync.innerHTML = '<span>🔄</span> Forzar Resincronización Completa con Supabase';
+                return;
+              }
+              const prevHorses = horsesList.length;
+              await loadManadasData();
+              await loadHorsesData();
+              await loadSponsorsData();
+              btnForceResync.innerHTML = '<span>🔄</span> Forzar Resincronización Completa con Supabase';
+
+              if (horsesList.length > prevHorses) {
+                showToast(`¡Sincronizado! Se incorporaron nuevos datos. Total: ${horsesList.length} caballos.`);
+              } else if (remoteHorsesCount < horsesList.length) {
+                showToast(`Sincronizado: ${horsesList.length} caballos locales (${remoteHorsesCount} en Supabase).`);
+              } else {
+                showToast(`Sincronización al día: ${horsesList.length} caballos y ${sponsors.length} padrinos.`);
+              }
+            } catch (err: any) {
+              btnForceResync.innerHTML = '<span>🔄</span> Forzar Resincronización Completa con Supabase';
+              showToast('Error al sincronizar: ' + (err.message || err), true);
+            }
           });
         }
       }
@@ -3319,11 +3826,15 @@ const supabaseAnonKey =
         },
       };
 
-      function showToast(msg: string, isError = false) {
+      function showToast(msg: string, isError = false, duration?: number) {
         toastMessage.textContent = msg;
         toastEl.style.background = isError ? '#c92a2a' : 'var(--green-2)';
         toastEl.classList.add('show');
-        setTimeout(() => toastEl.classList.remove('show'), 3000);
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastEl.classList.remove('show');
+          toastTimer = null;
+        }, duration ?? (isError ? 7000 : 3200));
       }
 
       function escapeHtml(str: string) {
